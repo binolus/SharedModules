@@ -7,6 +7,8 @@ import java.io.File
 import java.util.Date
 import java.util.concurrent.Executors
 import org.chromium.net.CronetEngine
+import org.chromium.net.Proxy
+import org.chromium.net.ProxyOptions
 import org.chromium.net.RequestFinishedInfo
 import org.chromium.net.impl.NativeCronetProvider
 
@@ -32,6 +34,42 @@ object CronetManager {
     @Volatile
     private var initializationAttempted = false
 
+    /** The proxy the current engine was built with: host, port, socks. Null host = direct. */
+    @Volatile
+    private var proxyHost: String? = null
+    private var proxyPort: Int = 0
+    private var proxySocks: Boolean = false
+
+    /**
+     * Set the proxy Cronet should use (null host = direct) and drop the current engine so the
+     * next [getEngine] rebuilds with it. Public Cronet API
+     * ([ICronetEngineBuilder.setProxyOptions]), replacing the old replay of PROXY_CHANGE_ACTION
+     * into Chromium's internal ProxyChangeListener by reflection.
+     *
+     * A call with the values already applied is a no-op: Splash calls this on every start.
+     */
+    @JvmStatic
+    @Synchronized
+    fun setProxy(host: String?, port: Int, socks: Boolean) {
+        val normalizedHost = if (host.isNullOrEmpty()) null else host
+        if (proxyHost == normalizedHost && proxyPort == port && proxySocks == socks) {
+            return
+        }
+        proxyHost = normalizedHost
+        proxyPort = port
+        proxySocks = socks
+        // Cronet has no setter on a built engine; rebuilding is the documented way. Shut the
+        // old one down so its sockets and native resources are released.
+        val old = engine
+        engine = null
+        initializationAttempted = false
+        try {
+            old?.shutdown()
+        } catch (e: Exception) {
+            Log.e(TAG, "cronet shutdown failed: ${safeMessage(e)}")
+        }
+    }
+
     @JvmStatic
     @Synchronized
     fun getEngine(context: Context): CronetEngine? {
@@ -50,6 +88,20 @@ object CronetManager {
                 .enableQuic(quicEnabled)
                 .enableHttp2(true)
                 .enableBrotli(true)
+
+            val proxyHost = proxyHost
+            if (proxyHost != null) {
+                // cronet schemes: HTTP = 0, HTTPS = 1, SOCKS = 5. The callback is required by
+                // the API; null responses mean "use the tunnel's own headers".
+                val callback = object : Proxy.Callback() {
+                    override fun onTunnelHeadersReceived(
+                        responseHeaders: List<Map.Entry<String, String>>, statusCode: Int
+                    ) = false
+                }
+                val proxy = Proxy(if (proxySocks) 5 else 0, proxyHost, proxyPort, callback)
+                builder.setProxyOptions(ProxyOptions(listOf(proxy)))
+                Log.d(TAG, "cronet proxy configured: $proxyHost:$proxyPort socks=$proxySocks")
+            }
 
             // QUIC config persistence (see STORAGE_DIR_NAME doc). The storage path must exist
             // before build(); failure to create it just skips persistence.
