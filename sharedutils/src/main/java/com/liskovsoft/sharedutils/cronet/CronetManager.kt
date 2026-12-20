@@ -11,7 +11,6 @@ import org.chromium.net.Proxy
 import org.chromium.net.ProxyOptions
 import org.chromium.net.RequestFinishedInfo
 import org.chromium.net.impl.NativeCronetProvider
-
 object CronetManager {
     private val TAG = CronetManager::class.java.simpleName
 
@@ -58,16 +57,13 @@ object CronetManager {
         proxyHost = normalizedHost
         proxyPort = port
         proxySocks = socks
-        // Cronet has no setter on a built engine; rebuilding is the documented way. Shut the
-        // old one down so its sockets and native resources are released.
-        val old = engine
+        // Cronet has no setter on a built engine; rebuilding is the documented way to change
+        // the proxy. The old engine is NOT shut down here: shutdown() waits for in-flight
+        // requests (stalling playing video) and an engine without shutdown leaks native
+        // resources until the GC collects it. Changing the proxy from the settings screen is
+        // rare, so the rebuild is what matters; the old engine is left to be collected.
         engine = null
         initializationAttempted = false
-        try {
-            old?.shutdown()
-        } catch (e: Exception) {
-            Log.e(TAG, "cronet shutdown failed: ${safeMessage(e)}")
-        }
     }
 
     @JvmStatic
